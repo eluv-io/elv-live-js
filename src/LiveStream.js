@@ -363,6 +363,78 @@ class EluvioLiveStream {
   }
 
   /**
+   * Convert a TLV-encoded live part into plain MPEG-TS.
+   * The part is packed as a sequence of TLV frames, one per received datagram:
+   *   type (1 byte) | length (2 bytes, big endian) | value (length bytes)
+   * Types supported:
+   *   1: RTP-TS - 12-byte RTP header followed by N 188-byte TS packets
+   *   4: ATS-TS - 8-byte arrival timestamp followed by N 188-byte TS packets
+   *
+   * @namedParams
+   * @param {string} input - Path of the TLV-encoded part
+   * @param {string} output - Path of the MPEG-TS file to write
+   * @param {boolean} [append=false] - Append to the output file instead of overwriting it
+   * @returns {Object} Stats: frames, packets, badSync, skippedRtp, truncatedBytes
+   */
+  UnpackMpegtsTlv({input, output, append = false}) {
+    const TLV_HDR = 3;
+    const TS_LEN = 188;
+    const RTP_TS = 1;
+    const PREFIX_LEN = {1: 12, 4: 8};
+    const TYPE_NAMES = {1: "rtp-ts", 2: "raw-ts", 3: "rtp-ts-nopad", 4: "ats-ts"};
+
+    const data = fs.readFileSync(input);
+    const chunks = [];
+    const stats = {frames: 0, packets: 0, badSync: 0, skippedRtp: 0, truncatedBytes: 0};
+
+    let pos = 0;
+    while (pos + TLV_HDR <= data.length) {
+      const typ = data.readUInt8(pos);
+      const length = data.readUInt16BE(pos + 1);
+      const start = pos + TLV_HDR;
+
+      if (start + length > data.length) {
+        console.log(`${input}: truncated TLV frame at offset ${pos}, dropping ${data.length - pos} bytes`);
+        stats.truncatedBytes = data.length - pos;
+        break;
+      }
+      if (PREFIX_LEN[typ] === undefined) {
+        throw new Error(`${input}: frame at offset ${pos}: unsupported TLV type ${typ} (${TYPE_NAMES[typ] || "unknown"})`);
+      }
+
+      stats.frames++;
+      pos = start + length;
+
+      const payload = data.subarray(start + PREFIX_LEN[typ], start + length);
+      if (typ === RTP_TS && payload.length % TS_LEN !== 0) {
+        console.log(`${input}: RTP frame of ${length} bytes is not 12 + N * ${TS_LEN}, skipping it`);
+        stats.skippedRtp++;
+        continue;
+      }
+      if (payload.length % TS_LEN !== 0) {
+        console.log(`${input}: type ${typ} payload of ${payload.length} bytes is not a multiple of ${TS_LEN}`);
+      }
+
+      for (let i = 0; i + TS_LEN <= payload.length; i += TS_LEN) {
+        if (payload[i] !== 0x47) {
+          stats.badSync++;
+        }
+        chunks.push(payload.subarray(i, i + TS_LEN));
+        stats.packets++;
+      }
+    }
+
+    const out = Buffer.concat(chunks);
+    if (append) {
+      fs.appendFileSync(output, out);
+    } else {
+      fs.writeFileSync(output, out);
+    }
+
+    return stats;
+  }
+
+  /**
    * Download the raw parts of a live stream recording period and reassemble
    * them into an MP4 (or MPEG-TS) file using ffmpeg.
    *
@@ -372,9 +444,11 @@ class EluvioLiveStream {
    * @param {number} [offset=0] - Skip parts before this many seconds from the start
    * @param {boolean} [makeFrame=false] - Extract a JPEG thumbnail from each video part
    * @param {boolean} [mpegtsCopy=false] - Output as a concatenated MPEG-TS file instead of MP4
+   * @param {boolean} [unpackTlv=false] - With mpegtsCopy: the parts are TLV-encoded
+   *   (RTP-TS / ATS-TS); strip the TLV framing to produce a plain MPEG-TS file
    * @returns {Promise<Object>} Status object with `file` path and `state`
    */
-  async StreamDownload({name, period, offset, makeFrame, mpegtsCopy}) {
+  async StreamDownload({name, period, offset, makeFrame, mpegtsCopy, unpackTlv}) {
 
     let objectId = name;
     let status = {name};
@@ -471,6 +545,18 @@ class EluvioLiveStream {
         let partsfile = dpath + "/parts_" + mt + ".txt";
         !fs.existsSync(mtpath) && fs.mkdirSync(mtpath);
 
+        // Remove leftover partial files from a previous interrupted run
+        for (const f of fs.readdirSync(mtpath)) {
+          if (f.endsWith(".partial")) {
+            console.log("Removing stale partial", f);
+            fs.unlinkSync(mtpath + "/" + f);
+          }
+        }
+
+        // Rebuild the concat list from scratch on every run (so we're safe to retry)
+        fs.writeFileSync(partsfile, "");
+        let partFiles = [];
+
         var sources = recording.sources[mt].parts;
         for (let i = 0; i < sources.length - 1; i++) {
 
@@ -479,29 +565,34 @@ class EluvioLiveStream {
             continue;
           }
 
-          console.log(sources[i].hash);
-
           let partHash = sources[i].hash;
-          let buf = await this.client.DownloadPart({
-            libraryId,
-            objectId: objectId,
-            partHash,
-            format: "buffer",
-            chunked: false,
-            callback: ({bytesFinished, bytesTotal}) => {
-              console.log("  progress: ", bytesFinished + "/" + bytesTotal);
-            }
-          });
-
           let partfile = mtpath + "/" + partHash + ".mp4";
-          fs.appendFile(partfile, buf, (err) => {
-            if (err)
-              console.log(err);
-          });
-          fs.appendFile(partsfile, "file '" + mt + "/" + partHash + ".mp4'\n", (err) => {
-            if (err)
-              console.log(err);
-          });
+
+          if (fs.existsSync(partfile)) {
+            // Completed in a previous run (files only have their final name when write is complete)
+            console.log(partHash, "already downloaded");
+          } else {
+            console.log(partHash);
+
+            let buf = await this.client.DownloadPart({
+              libraryId,
+              objectId: objectId,
+              partHash,
+              format: "buffer",
+              chunked: false,
+              callback: ({bytesFinished, bytesTotal}) => {
+                console.log("  progress: ", bytesFinished + "/" + bytesTotal);
+              }
+            });
+
+            // Write to .partial then rename so a final .mp4 is always complete
+            const partialfile = partfile + ".partial";
+            fs.writeFileSync(partialfile, buf);
+            fs.renameSync(partialfile, partfile);
+          }
+
+          fs.appendFileSync(partsfile, "file '" + mt + "/" + partHash + ".mp4'\n");
+          partFiles.push(partfile);
 
           if (makeFrame && mt.includes("video")) {
             const makeFrameCmd = "ffmpeg -i " + partfile+ " -vframes 1 -update 1 -q:v 1 " + mtpath + "/" + partHash + ".jpg";
@@ -515,6 +606,23 @@ class EluvioLiveStream {
             console.log("Frame cmd", makeFrameCmds[i]);
             execSync(makeFrameCmds[i]);
           }
+        }
+
+        if (mpegtsCopy && unpackTlv) {
+          // Parts are TLV-encoded - we unpack and concatenate directly into one file
+          status.file = dpath + "/" + mt + ".ts";
+          fs.writeFileSync(status.file, "");
+          status.tlv = {frames: 0, packets: 0, badSync: 0, skippedRtp: 0};
+          for (const pf of partFiles) {
+            const stats = this.UnpackMpegtsTlv({input: pf, output: status.file, append: true});
+            status.tlv.frames += stats.frames;
+            status.tlv.packets += stats.packets;
+            status.tlv.badSync += stats.badSync;
+            status.tlv.skippedRtp += stats.skippedRtp;
+          }
+          console.log("Unpacked TLV:", JSON.stringify(status.tlv));
+          status.state = "completed";
+          return status;
         }
 
         if (mpegtsCopy) {

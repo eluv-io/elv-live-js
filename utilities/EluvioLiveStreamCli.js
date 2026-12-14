@@ -248,7 +248,7 @@ const CmdStreamDownload = async ({ argv }) => {
       privateKey: process.env.PRIVATE_KEY,
     });
 
-    let status = await elvStream.StreamDownload({name: argv.stream, period: argv.period, offset: argv.offset, makeFrame: argv.frames, mpegtsCopy: argv.mpegts});
+    let status = await elvStream.StreamDownload({name: argv.stream, period: argv.period, offset: argv.offset, makeFrame: argv.frames, mpegtsCopy: argv.mpegts, unpackTlv: argv.unpackTlv});
     console.log(yaml.dump(status));
   } catch (e) {
     console.error("ERROR:", e);
@@ -724,6 +724,11 @@ yargs(hideBin(process.argv))
         .option("mpegts", {
           describe:
             "Download the MPEGTS copy instead of the MP4 mezzanine",
+          type: "bool",
+        })
+        .option("unpack-tlv", {
+          describe:
+            "With --mpegts: parts are TLV-encoded (RTP-TS / ATS-TS arrival-timestamp packing); strip the TLV framing to produce a plain .ts file",
           type: "bool",
         })
 
