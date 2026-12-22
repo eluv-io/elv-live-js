@@ -2572,7 +2572,7 @@ const cli = yargs(hideBin(process.argv))
           type: "string",
         })
         .option("hold", {
-          describe: "Hold period in seconds (default 7 days)",
+          describe: "Hold period in seconds (default 7 seconds)",
           type: "number",
         });
     },
