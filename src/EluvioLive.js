@@ -1022,7 +1022,7 @@ class EluvioLive {
     }
 
     if (hold == null || hold == 0) {
-      hold = 7; // 7 seconds
+      hold = 1; // 1 second
     }
 
     var c = await this.client.DeployContract({
