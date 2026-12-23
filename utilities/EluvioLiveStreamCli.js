@@ -329,6 +329,7 @@ const CmdStreamCopyToVod = async ({ argv }) => {
     console.log(yaml.dump(status));
   } catch (e) {
     console.error("ERROR:", e);
+    process.exit(1);
   }
 };
 
