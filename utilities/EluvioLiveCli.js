@@ -267,7 +267,7 @@ const CmdNftProxyBurn = async ({ argv }) => {
 
     console.log(yaml.dump(res));
   } catch (e) {
-    console.error(`${e}`);
+    console.error("ERROR:", e);
   }
 };
 

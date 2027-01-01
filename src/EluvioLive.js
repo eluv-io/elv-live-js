@@ -16,6 +16,9 @@ const ethers = require("ethers");
 const { parse } = require("csv-parse");
 const HttpClient = require("@eluvio/elv-client-js/src/HttpClient");
 
+// for NftProxyBurn
+const BURN_ADDRESS = "0x000000000000000000000000000000000000dead";
+
 /**
  * EluvioLive is an application platform built on top of the Eluvio Content Fabric.
  * It provides a consumer-facing marketplace for digital content: live performances,
@@ -2816,18 +2819,24 @@ class EluvioLive {
       console.log("Tenant", tenant);
     }
 
+    const abi = fs.readFileSync(
+      path.resolve(__dirname, "../contracts/v3/ElvTradableLocal.abi")
+    );
+    const owner = await this.client.CallContractMethod({
+      contractAddress: addr,
+      abi: JSON.parse(abi),
+      methodName: "ownerOf",
+      methodArgs: [tokenId],
+      formatArguments: true,
+    });
+    console.log("Token owner", owner);
+
+    if (owner.toLowerCase() === BURN_ADDRESS) {
+      throw Error(`Token ${tokenId} is already burned (owner: ${owner})`);
+    }
+
     if (!fromAddr) {
-      const abi = fs.readFileSync(
-        path.resolve(__dirname, "../contracts/v3/ElvTradableLocal.abi")
-      );
-      fromAddr = await this.client.CallContractMethod({
-        contractAddress: addr,
-        abi: JSON.parse(abi),
-        methodName: "ownerOf",
-        methodArgs: [tokenId],
-        formatArguments: true,
-      });
-      console.log("Token owner", fromAddr);
+      fromAddr = owner;
     }
 
     const res = await this.PostServiceRequest({
